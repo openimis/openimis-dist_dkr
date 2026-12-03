@@ -52,12 +52,12 @@ jobs:
       - name: Setup environment
         run: |
           cp .env.example .env
-          sed -i.bak '/^DEMO_DATASET=/d;/^BE_TAG=/d;/^FE_TAG=/d;/^SECRET_KEY=/d' .env
+          sed -i.bak '/^DEMO_DATASET=/d;/^DB_TAG=/d;/^BE_TAG=/d;/^FE_TAG=/d;/^SECRET_KEY=/d' .env
           rm -f .env.bak
 
           echo 'SECRET_KEY=cypressci' >> .env
           echo 'DEMO_DATASET=true' >> .env
-          echo 'DB_TAG=25.04' >> .env
+          echo 'DB_TAG=26.10' >> .env
 
           # Use workflow_dispatch inputs if provided, otherwise default to 'develop'
           BE_TAG="${{ inputs.be_tag || 'develop' }}"
