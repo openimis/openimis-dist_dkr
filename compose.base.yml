@@ -19,6 +19,10 @@ x-api: &default-api
     - OPENSEARCH_ADMIN=${OPENSEARCH_ADMIN}
     - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD}
     - OPENSEARCH_HOSTS=${OPENSEARCH_HOSTS}
+    - IMPERSONATION_ENABLED=true
+    - EMAIL_HOST=${EMAIL_HOST}
+    - EMAIL_PORT=${EMAIL_PORT}
+    - EMAIL_BACKEND=${EMAIL_BACKEND}
     # Defaults to the key the migrations init writes; override only with an in-container path.
     - JWT_SIGNING_KEY=${JWT_SIGNING_KEY:-/run/keys/jwt_signing_key.pem}
     # Setting either logs every user out once; see .env.example.
@@ -26,6 +30,9 @@ x-api: &default-api
     - JWT_AUDIENCE=${JWT_AUDIENCE:-}
   volumes:
     - photos:/openimis-be/openIMIS/images/insurees
+    # Uploaded files (default_storage): the backend saves them and the workers
+    # read them, e.g. the individual import pipeline's dispatch in a worker.
+    - file_storage:/openimis-be/openIMIS/file_storage
     - jwt-keys:/run/keys:ro
   depends_on:
     db:
@@ -76,9 +83,10 @@ services:
     restart: no
     # The init entrypoint generates the signing key when it is missing, so this
     # is the one service that mounts the key volume read-write. A service-level
-    # volumes list replaces the anchor's, hence photos repeated.
+    # volumes list replaces the anchor's, hence the others repeated.
     volumes:
       - photos:/openimis-be/openIMIS/images/insurees
+      - file_storage:/openimis-be/openIMIS/file_storage
       - jwt-keys:/run/keys
   backend:
     <<: *default-api
@@ -126,5 +134,6 @@ networks:
 volumes:
   database:
   photos:
+  file_storage:
   # The token signing key. BACK IT UP: it is the only copy. See .env.example.
   jwt-keys:
