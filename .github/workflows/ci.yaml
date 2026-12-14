@@ -94,6 +94,8 @@ jobs:
           echo 'HOSTS=localhost' >> .env
 
           cp .env.openSearch.example .env.openSearch
+          # compose.yml includes compose.logs.yml, which reads .env.logs.
+          cp .env.logs.example .env.logs
           $COMPOSE up -d
 
           echo "Waiting for 'Starting Django...' in backend logs..."
