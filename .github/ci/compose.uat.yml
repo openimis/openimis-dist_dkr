@@ -1,0 +1,15 @@
+# CI-only override for the UAT run (.github/workflows/ci.yaml).
+# The whole suite logs in from one IP and sends far more GraphQL requests than a
+# person would, so the per-IP rate limit and the login lockout are lifted here.
+# The suite also clears lockouts itself, but a disabled lockout cannot fail a run.
+x-uat-env: &uat-env
+  RATELIMIT_RATE: 100000/m
+  AXES_ENABLED: "false"
+
+services:
+  migrations:
+    environment: *uat-env
+  backend:
+    environment: *uat-env
+  worker:
+    environment: *uat-env
