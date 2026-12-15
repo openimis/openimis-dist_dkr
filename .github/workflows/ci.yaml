@@ -92,6 +92,8 @@ jobs:
 
           echo 'DOMAIN=localhost' >> .env
           echo 'HOSTS=localhost' >> .env
+          # No shared Traefik on the runner: let compose create the proxy network.
+          echo 'PROXY_NETWORK_EXTERNAL=false' >> .env
 
           cp .env.openSearch.example .env.openSearch
           # compose.yml includes compose.logs.yml, which reads .env.logs.

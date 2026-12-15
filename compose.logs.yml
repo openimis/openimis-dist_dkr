@@ -53,7 +53,7 @@ services:
       GLITCHTIP_DOMAIN: "https://${DOMAIN}/logs"
     labels:
       - "traefik.enable=true"
-      - "traefik.docker.network=proxy"
+      - "traefik.docker.network=${PROXY_NETWORK:-proxy}"
 
       # ========== STATIC ROUTER (strips /logs) ==========
       - "traefik.http.routers.${PROJECT_NAME}-glitchtip-static.rule=Host(`${DOMAIN}`) && PathPrefix(`/logs/static`)"
@@ -160,6 +160,10 @@ volumes:
   media:
 
 networks:
+  # The Traefik network, shared with other stacks on the host, so external by
+  # default. Set PROXY_NETWORK_EXTERNAL=false (as CI does) to let compose create
+  # it when no shared Traefik runs; PROXY_NETWORK renames it.
   proxy:
-    external: true
+    name: ${PROXY_NETWORK:-proxy}
+    external: ${PROXY_NETWORK_EXTERNAL:-true}
 
