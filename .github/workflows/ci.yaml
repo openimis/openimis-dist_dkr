@@ -77,6 +77,11 @@ jobs:
           sparse-checkout: uat-test
 
       - name: Start the stack
+        # Inputs reach the script as environment variables, never as expressions in the
+        # script text, so a crafted value cannot inject shell code.
+        env:
+          BE_TAG: ${{ inputs.be_tag || 'develop' }}
+          FE_TAG: ${{ inputs.fe_tag || 'develop' }}
         run: |
           cp .env.example .env
           sed -i.bak '/^DEMO_DATASET=/d;/^DB_TAG=/d;/^BE_TAG=/d;/^FE_TAG=/d;/^SECRET_KEY=/d' .env
@@ -86,9 +91,16 @@ jobs:
           echo 'DEMO_DATASET=true' >> .env
           echo 'DB_TAG=26.10' >> .env
 
-          # Use workflow_dispatch inputs if provided, otherwise default to 'develop'
-          echo "BE_TAG=${{ inputs.be_tag || 'develop' }}" >> .env
-          echo "FE_TAG=${{ inputs.fe_tag || 'develop' }}" >> .env
+          # workflow_dispatch inputs, else 'develop'. Only image-tag characters are
+          # accepted, so a value cannot add lines to .env either.
+          for tag in "$BE_TAG" "$FE_TAG"; do
+            if ! [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Invalid image tag: $tag"
+              exit 1
+            fi
+          done
+          echo "BE_TAG=$BE_TAG" >> .env
+          echo "FE_TAG=$FE_TAG" >> .env
 
           echo 'DOMAIN=localhost' >> .env
           echo 'HOSTS=localhost' >> .env
@@ -157,17 +169,18 @@ jobs:
 
       - name: Run the UAT suite
         working-directory: dev-tools/uat-test
+        env:
+          SPECS: ${{ inputs.specs }}
         run: |
-          SPECS="${{ inputs.specs }}"
-          if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ] || [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             SPECS="$SMOKE_SPECS"
           fi
-          ARGS="--base-url http://localhost --keep-config"
+          ARGS=(--base-url http://localhost --keep-config)
           if [ -n "$SPECS" ] && [ "$SPECS" != "all" ]; then
-            ARGS="$ARGS --spec $SPECS"
+            ARGS+=(--spec "$SPECS")
           fi
-          echo "node scripts/run-uat.mjs $ARGS"
-          node scripts/run-uat.mjs $ARGS
+          echo "node scripts/run-uat.mjs ${ARGS[*]}"
+          node scripts/run-uat.mjs "${ARGS[@]}"
 
       - name: Publish the UAT report
         if: always()
