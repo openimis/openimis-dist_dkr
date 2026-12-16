@@ -148,7 +148,11 @@ jobs:
 
       - name: Install the UAT suite
         working-directory: dev-tools/uat-test
-        run: npm ci
+        # No package install scripts; cypress is the only package that has one,
+        # and it just downloads the test runner, which is done explicitly here.
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install cypress install
 
       # Most modules read their configuration only at startup, and the stack runs
       # several processes, so the pinned configuration is applied once and the API
