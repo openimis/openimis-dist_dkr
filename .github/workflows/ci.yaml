@@ -9,6 +9,9 @@ on:
       - 'feature/**'
   pull_request:
     types: [opened, synchronize, reopened]
+  schedule:
+    # Nightly full UAT run against the develop images.
+    - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
       comment:
@@ -25,6 +28,16 @@ on:
         required: false
         type: string
         default: develop
+      uat_ref:
+        description: "openimis-dev-tools branch/tag holding the UAT suite"
+        required: false
+        type: string
+        default: develop
+      specs:
+        description: "UAT specs to run: 'all', or a comma-separated list of uat-test paths"
+        required: false
+        type: string
+        default: all
 
 jobs:
   sonarcloud:
@@ -41,15 +54,34 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   test:
-    name: Cypress
+    name: UAT
     runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      # Pushes and pull requests run a smoke subset; the nightly and manual runs take
+      # the whole suite unless a list is given.
+      SMOKE_SPECS: >-
+        cypress/e2e/auth.cy.js,cypress/e2e/insuree.cy.js,cypress/e2e/policy.cy.js,cypress/e2e/claim.cy.js,cypress/e2e/uat-administration-users.cy.js
+      COMPOSE: docker compose -f compose.yml -f .github/ci/compose.uat.yml
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Setup environment
+      # The UAT suite lives in openimis-dev-tools (uat-test/), mapped to TestLink OCM cases.
+      - name: Checkout the UAT suite
+        uses: actions/checkout@v4
+        with:
+          repository: openimis/openimis-dev-tools
+          ref: ${{ inputs.uat_ref || 'develop' }}
+          path: dev-tools
+          sparse-checkout: uat-test
+
+      - name: Start the stack
+        # Inputs reach the script as environment variables, never as expressions in the
+        # script text, so a crafted value cannot inject shell code.
+        env:
+          BE_TAG: ${{ inputs.be_tag || 'develop' }}
+          FE_TAG: ${{ inputs.fe_tag || 'develop' }}
         run: |
           cp .env.example .env
           sed -i.bak '/^DEMO_DATASET=/d;/^DB_TAG=/d;/^BE_TAG=/d;/^FE_TAG=/d;/^SECRET_KEY=/d' .env
@@ -59,21 +91,29 @@ jobs:
           echo 'DEMO_DATASET=true' >> .env
           echo 'DB_TAG=26.10' >> .env
 
-          # Use workflow_dispatch inputs if provided, otherwise default to 'develop'
-          BE_TAG="${{ inputs.be_tag || 'develop' }}"
-          FE_TAG="${{ inputs.fe_tag || 'develop' }}"
-
+          # workflow_dispatch inputs, else 'develop'. Only image-tag characters are
+          # accepted, so a value cannot add lines to .env either.
+          for tag in "$BE_TAG" "$FE_TAG"; do
+            if ! [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Invalid image tag: $tag"
+              exit 1
+            fi
+          done
           echo "BE_TAG=$BE_TAG" >> .env
           echo "FE_TAG=$FE_TAG" >> .env
 
           echo 'DOMAIN=localhost' >> .env
           echo 'HOSTS=localhost' >> .env
+          # No shared Traefik on the runner: let compose create the proxy network.
+          echo 'PROXY_NETWORK_EXTERNAL=false' >> .env
 
           cp .env.openSearch.example .env.openSearch
-          docker compose up -d
+          # compose.yml includes compose.logs.yml, which reads .env.logs.
+          cp .env.logs.example .env.logs
+          $COMPOSE up -d
 
           echo "Waiting for 'Starting Django...' in backend logs..."
-          BACKEND_CONTAINER=$(docker compose ps -q backend)
+          BACKEND_CONTAINER=$($COMPOSE ps -q backend)
           for i in {1..30}; do
             if docker logs $BACKEND_CONTAINER 2>&1 | grep -q "Starting Django..."; then
               echo "Server is ready"
@@ -84,25 +124,94 @@ jobs:
             sleep 10
           done
           echo "Server did not start in 5 minutes"
-          docker logs $BACKEND_CONTAINER || true
+          $COMPOSE logs migrations backend || true
           exit 1
 
-      - name: Cypress run
-        uses: cypress-io/github-action@b8ba51a856ba5f4c15cf39007636d4ab04f23e3c
+      # The suite pins module configuration and clears lockouts through /api/admin,
+      # which needs a Django superuser. The demo Admin only has the legacy tblUsers
+      # row, so its core_User row is created the way core does at first login.
+      - name: Give Admin the superuser flag
+        run: |
+          $COMPOSE exec -T backend python /openimis-be/openIMIS/manage.py shell <<'PY'
+          from core.models import User
+          user, _ = User.objects.get_or_create(username="Admin")
+          user.is_superuser = True
+          user.save()
+          print(f"Admin ({user.id}) is a superuser")
+          PY
+
+      - uses: actions/setup-node@v4
         with:
-          record: false
-          parallel: false
-          wait-on: 'http://localhost/front/'
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dev-tools/uat-test/package-lock.json
+
+      - name: Install the UAT suite
+        working-directory: dev-tools/uat-test
+        # No package install scripts; cypress is the only package that has one,
+        # and it just downloads the test runner, which is done explicitly here.
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install cypress install
+
+      # Most modules read their configuration only at startup, and the stack runs
+      # several processes, so the pinned configuration is applied once and the API
+      # containers are restarted before the run (the runner then re-applies the same
+      # values, which changes nothing).
+      - name: Pin the module configuration
+        working-directory: dev-tools/uat-test
+        run: |
+          node scripts/module-config.mjs pin --base-url http://localhost
+          cd "$GITHUB_WORKSPACE" && $COMPOSE restart backend worker
+          for i in {1..30}; do
+            curl -fs -o /dev/null -X POST -H 'Content-Type: application/json' \
+              -d '{"query":"{ moduleConfigurations { module } }"}' http://localhost/api/graphql && exit 0
+            sleep 10
+          done
+          echo "Backend did not come back after the restart"
+          exit 1
+
+      - name: Run the UAT suite
+        working-directory: dev-tools/uat-test
         env:
-          CYPRESS_RECORD_KEY: ${{ secrets.CYPRESS_RECORD_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPECS: ${{ inputs.specs }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ] || [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            SPECS="$SMOKE_SPECS"
+          fi
+          ARGS=(--base-url http://localhost --keep-config)
+          if [ -n "$SPECS" ] && [ "$SPECS" != "all" ]; then
+            ARGS+=(--spec "$SPECS")
+          fi
+          echo "node scripts/run-uat.mjs ${ARGS[*]}"
+          node scripts/run-uat.mjs "${ARGS[@]}"
+
+      - name: Publish the UAT report
+        if: always()
+        run: |
+          REPORT=dev-tools/uat-test/reports/latest
+          [ -f "$REPORT/uat-results.json" ] || exit 0
+          node - "$PWD/$REPORT/uat-results.json" >> "$GITHUB_STEP_SUMMARY" <<'JS' || true
+          const r = require(process.argv[2]);
+          const count = (rows, key) => rows.reduce((m, x) => ({ ...m, [x[key]]: (m[x[key]] ?? 0) + 1 }), {});
+          const table = (title, by) => `| ${title} | Count |\n|---|---|\n` +
+            Object.entries(by).map(([k, v]) => `| ${k} | ${v} |`).join("\n");
+          const failed = r.tests.filter((t) => t.state === "failed").map((t) => `- ${t.spec}: ${t.fullTitle}`);
+          console.log(["## UAT", table("UAT case result", count(r.cases, "result")),
+            table("Cypress test state", count(r.tests, "state")),
+            failed.length ? "### Failed tests\n" + failed.join("\n") : ""].join("\n\n"));
+          JS
+
+      - name: Stack logs
+        if: failure()
+        run: $COMPOSE logs --no-color --tail 500 migrations backend worker > stack-logs.txt 2>&1 || true
 
       - name: Upload test artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cypress-artifacts
+          name: uat-report
           path: |
-            cypress/screenshots/**
-            cypress/videos/**
-            cypress/reports/**
+            dev-tools/uat-test/reports/latest/**
+            dev-tools/uat-test/cypress/screenshots/**
+            stack-logs.txt
